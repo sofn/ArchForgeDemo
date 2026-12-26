@@ -155,7 +155,9 @@ cmd_rebuild() {
   local started wanted=$APP_IMAGE result=failed
   started=$(date +%s)
   mkdir -p state/flags state/logs
-  if docker compose pull -q app > /dev/null 2>&1; then
+  # A slow registry must not hold the maintenance page for hours: give up after PULL_TIMEOUT seconds and
+  # still reset from the copy already on this host.
+  if timeout "${PULL_TIMEOUT:-180}" docker compose pull -q app > /dev/null 2>&1; then
     log "pulled $wanted"
   else
     log "WARN: could not pull $wanted; using the copy on this host"
