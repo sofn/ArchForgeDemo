@@ -1,0 +1,159 @@
+# ArchForgeDemo
+
+The public demo of [ArchForge](https://github.com/sofn/ArchForge): the C-end site and the admin console on one
+host, rebuilt from the newest code and reset to its initial data once a day.
+
+This repository holds only what is specific to the demo. The product lives in ArchForge, ArchForgeAdmin and
+ArchForgeWeb; nothing here changes it.
+
+```
+            internet
+               │ 80 / 443
+         ┌─────▼─────┐
+         │   caddy   │  certificates, what visitors may not do, the maintenance page
+         └──┬─────┬──┘
+  web host  │     │  admin host
+         ┌──▼─────▼──┐
+         │    app    │  the all-in-one image: nginx, both backends, the web server
+         └──┬─────┬──┘
+     ┌──────▼─┐ ┌─▼─────┐
+     │postgres│ │ redis │  not reachable from outside; nothing here is backed up
+     └────────┘ └───────┘
+```
+
+## What a visitor gets
+
+| Account | Password | In the admin console | On the C-end site |
+|---|---|---|---|
+| `demo` | `DEMO_PASSWORD` (default `demo123`) | reads system management; creates, edits, deletes, reviews and publishes tasks and articles | submits articles, edits and deletes their own |
+| `demo.lead`, `demo.dev`, `demo.market` | the same | tasks and the dashboard only; they see 6, 4 and 4 tasks (data scope) | the same as `demo` |
+| `admin` | `ADMIN_PASSWORD` in `.env`, not public | everything | — |
+
+Closed on purpose: registration, password changes, password recovery and uploads (refused by caddy with
+"演示环境不开放这个操作"); the log, online-user and monitoring pages (they show other visitors' addresses); the
+chat page (no model key); the meta-table pages (their list endpoint does not exist under the `prod` profile).
+
+The system-management pages still show their add, edit and delete buttons to `demo`; pressing one answers
+"没有访问权限". The backend decides, the buttons are only not hidden.
+
+## How it works
+
+- **Every day at 02:00 (Asia/Shanghai)** the workflow `Build the demo image` checks out the three product
+  repositories, builds the all-in-one image, starts this demo from it on the runner with the command the host
+  uses, checks what the entry lets a visitor do, and only then pushes `ghcr.io/<owner>/archforge-demo:latest`.
+- **Every day at `REBUILD_AT` (default 04:00)** the host runs `bin/demo rebuild`:
+  1. pull the image (if that fails, keep the one already here);
+  2. switch the maintenance page on;
+  3. remove the application, drop the database, empty Redis;
+  4. start the application: it migrates the empty database and loads the product's demo data;
+  5. load `seed/*.sql`: the `demo` account and its role, the passwords, a notice and a welcome article;
+  6. check the result through caddy, the way a visitor reaches it;
+  7. all checks pass: remember this image as the last good one and switch the maintenance page off.
+     A check fails: do steps 3–6 again with the last good image. That fails too: stay on the maintenance page.
+
+A reset and an update are the same operation, so there is one command for both.
+
+## Set up once
+
+**GitHub**
+
+1. Create this repository and push it.
+2. Run the workflow once: Actions → `Build the demo image` → Run workflow.
+3. Make the package public: your profile → Packages → `archforge-demo` → Package settings → Change visibility.
+   The host then pulls without credentials, and GitHub holds no credentials of the host.
+
+**DNS**: two records pointing at the host, one per site. Caddy needs both to resolve before it can get
+certificates. Ports 80 and 443 must be open.
+
+**The host** (x86-64 Linux, 4 GB of memory or more, Docker with the compose plugin, `openssl`, `cron`):
+
+```bash
+git clone https://github.com/<owner>/ArchForgeDemo.git && cd ArchForgeDemo
+cp .env.example .env
+# edit .env: DEMO_WEB_HOST, DEMO_ADMIN_HOST, and APP_IMAGE if the owner is not sofn
+bin/demo init       # fills in the secrets in .env, schedules the daily rebuild in your crontab
+bin/demo rebuild    # the first start; about a minute after the image is pulled
+```
+
+`bin/demo init` prints nothing secret. The admin password is `ADMIN_PASSWORD` in `.env`.
+
+### If the host already serves 80/443
+
+Do not stop the host's existing web server. Caddy can sit behind it: set these in `.env` before `bin/demo init`:
+
+```
+CADDY_BIND_HOST=127.0.0.1:
+HTTP_PORT=18080
+HTTPS_PORT=18443
+CADDY_AUTO_HTTPS_OPTION=auto_https off
+CADDY_TLS_DIRECTIVE=
+DEMO_SCHEME=http
+TRUSTED_PROXY_HOPS=3
+```
+
+The outer proxy must terminate TLS with a certificate covering both host names, forward HTTP to
+`127.0.0.1:18080`, and set `X-Forwarded-Proto: https`, `X-Forwarded-For: $remote_addr` (replace, do not append, so
+a forged header cannot buy a new rate-limit bucket) and `X-Demo-Via-Edge: 1` (so the maintenance page also covers
+visitors coming from outside the docker network). Example nginx vhost:
+
+```nginx
+server {
+    listen 1443 ssl;
+    server_name demo.example.com admin-demo.example.com;
+    ssl_certificate     /etc/letsencrypt/live/example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/example.com/privkey.pem;
+    client_max_body_size 2M;
+    location / {
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Demo-Via-Edge 1;
+        proxy_pass http://127.0.0.1:18080;
+    }
+}
+```
+
+On a host with less than 4 GB of free memory, also lower the JVM heaps in `.env`, for example
+`JAVA_ADMIN_OPTS=-Xmx384m -DLOG_PATH=/app/logs/server-admin -Darch-forge.flyway.demo-data=true` and
+`JAVA_WEB_OPTS=-Xmx256m -DLOG_PATH=/app/logs/server-web`.
+
+## Operate
+
+| I want to | Do |
+|---|---|
+| see what is running | `bin/demo status` |
+| reset the site now | `bin/demo rebuild` |
+| read why the nightly run failed | `tail -n 40 state/rebuild.log`, then `state/logs/server-admin/error.log` |
+| change the public password or the rebuild time | edit `.env`, then `bin/demo init` (reschedules) and `bin/demo rebuild` |
+| change what visitors may do | edit `caddy/Caddyfile` or `seed/`, then `bin/demo rebuild` and `ci/check-entry.sh` |
+| update this repository on the host | `git pull && bin/demo rebuild` |
+| stop the site | `docker compose down` (add `-v` to delete the data and the certificates too) |
+
+`bin/demo rebuild` exits with 0 when the newest image runs, 2 when it went back to the last good image, 1 when the
+site is left on the maintenance page.
+
+## When something is wrong
+
+| What you see | What it means | What to do |
+|---|---|---|
+| `result=rolled-back` in `bin/demo status` | the newest image did not start or failed a check; the site runs the previous one | open the latest workflow run and the product commits since the last good image; the next good image fixes it by itself |
+| the first rebuild fails every check with `got 000` | caddy has no certificate for the two names yet | check the DNS records and that ports 80 and 443 are open; `docker compose logs caddy`; then `bin/demo rebuild` |
+| the maintenance page in the morning | the rebuild failed and there was no good image to go back to | `tail state/rebuild.log`; fix; `bin/demo rebuild` |
+| the workflow is red at "Refuse write endpoints…" | the product gained a write endpoint that needs a login but no permission | decide whether shared public accounts may call it; block it in `caddy/Caddyfile` or list it in `ci/reviewed-open-endpoints.txt` |
+| the seed stops with "accounts the demo does not know" | the product now ships another enabled account | give it a password in `seed/20-passwords.sql` (or disable it there) and add it to the list in that file |
+| every visitor gets "请求过于频繁" after a few logins | the backends see one address for everybody | `docker compose exec redis redis-cli --scan --pattern 'rate:limit:*'` must show visitors' addresses, not a 172.x one; if it does not, Docker on this host hides them (rootless mode, or `userland-proxy` without iptables) |
+| `compose up` says the address pool overlaps | another network on the host uses 172.30.0.0/24 | set `INTERNAL_SUBNET` in `.env` to a free /24 |
+
+## Files
+
+```
+compose.yml                        the four containers
+caddy/Caddyfile                    the two sites, what is refused, the maintenance page
+seed/                              SQL loaded after every rebuild: the visitor role and account, passwords, welcome texts
+bin/demo                           init · rebuild · status
+ci/open-endpoints.py               the review gate the workflow runs before it builds
+ci/reviewed-open-endpoints.txt     what that gate accepts, and why
+ci/check-entry.sh                  what a visitor may and may not do at the entry, asked of a running stack
+.github/workflows/build-image.yml  the daily image
+state/                             created on the host, not in git: logs, the maintenance flag, the last result
+```

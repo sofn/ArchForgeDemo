@@ -1,0 +1,123 @@
+# ArchForge public demo: one host, four containers. Only caddy is reachable from outside.
+name: archforge-demo
+
+# docker keeps container output forever unless told otherwise
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    ports:
+      # Default: caddy owns 80/443 and issues its own certificates. Behind an existing host proxy, bind to
+      # loopback on high ports and set CADDY_TLS_MODE=off (that proxy terminates TLS and sets X-Demo-Via-Edge).
+      - "${CADDY_BIND_HOST:-}${HTTP_PORT:-80}:80"
+      - "${CADDY_BIND_HOST:-}${HTTPS_PORT:-443}:443"
+    environment:
+      DEMO_WEB_HOST: ${DEMO_WEB_HOST:?Set DEMO_WEB_HOST in .env}
+      DEMO_ADMIN_HOST: ${DEMO_ADMIN_HOST:?Set DEMO_ADMIN_HOST in .env}
+      INTERNAL_SUBNET: ${INTERNAL_SUBNET:-172.30.0.0/24}
+      CADDY_AUTO_HTTPS_OPTION: ${CADDY_AUTO_HTTPS_OPTION-}
+      CADDY_TLS_DIRECTIVE: ${CADDY_TLS_DIRECTIVE-tls internal}
+    volumes:
+      # directories, not single files: a file mount keeps showing the old file after git replaces it
+      - ./caddy:/etc/caddy:ro
+      # bin/demo creates and removes state/flags/maintenance to switch the maintenance page
+      - ./state/flags:/srv/flags:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - edge
+      - internal
+    logging: *logging
+    restart: unless-stopped
+
+  app:
+    image: ${APP_IMAGE:?Set APP_IMAGE in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      TZ: ${TZ:-Asia/Shanghai}
+      SITE_URL: https://${DEMO_WEB_HOST}
+      WEB_PUBLIC_URL: https://${DEMO_WEB_HOST}/api/proxy
+      CORS_ALLOWED_ORIGINS: https://${DEMO_ADMIN_HOST}
+      # the web BFF sits behind caddy and the nginx inside the image (two hops); add one when a host proxy
+      # terminates TLS in front of caddy
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-2}
+      # the backends believe X-Forwarded-For from the in-image nginx and from the internal network, where the
+      # only thing that connects to them is caddy
+      TRUSTED_PROXIES: 127.0.0.1,::1,${INTERNAL_SUBNET:-172.30.0.0/24}
+      # explicit heaps: the image defaults (40% + 30% of the container) do not fit a small host.
+      # LOG_PATH: without it the log files land in the s6 service directory, outside the mounted volume.
+      JAVA_ADMIN_OPTS: ${JAVA_ADMIN_OPTS:--Xmx768m -DLOG_PATH=/app/logs/server-admin -Darch-forge.flyway.demo-data=true}
+      JAVA_WEB_OPTS: ${JAVA_WEB_OPTS:--Xmx512m -DLOG_PATH=/app/logs/server-web}
+      # there is no trace collector here; without this the backends log a failed export every few seconds
+      SAMPLING_PROBABILITY: "0"
+      REDIS_HOST: redis
+      DB_MASTER_URL: jdbc:postgresql://postgres:5432/archforge
+      DB_USERNAME: archforge
+      DB_PASSWORD: ${DB_PASSWORD:?Run bin/demo init}
+      ARCH_FORGE_RSA_PRIVATE_KEY: ${ARCH_FORGE_RSA_PRIVATE_KEY:?Run bin/demo init}
+      FILE_STORAGE_TYPE: local
+      # S3 placeholders resolve eagerly even when type=local — keep them parseable
+      S3_ENDPOINT: http://localhost:9000
+      S3_ACCESS_KEY: unused
+      S3_SECRET_KEY: unused
+      S3_BUCKET: archforge
+    volumes:
+      # the two backends write server-admin/ and server-web/ log directories here
+      - ./state/logs:/app/logs
+    networks:
+      - internal
+    logging: *logging
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: archforge
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Run bin/demo init}
+      POSTGRES_DB: archforge
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U archforge"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - internal
+    logging: *logging
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - internal
+    logging: *logging
+    restart: unless-stopped
+
+networks:
+  edge:
+  internal:
+    ipam:
+      config:
+        # fixed so that TRUSTED_PROXIES above can name it; change INTERNAL_SUBNET in .env if it collides
+        - subnet: ${INTERNAL_SUBNET:-172.30.0.0/24}
+
+volumes:
+  caddy-data:
+  caddy-config:
+  postgres-data:

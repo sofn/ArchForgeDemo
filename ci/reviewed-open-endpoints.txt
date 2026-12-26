@@ -1,0 +1,8 @@
+# Write endpoints of the admin backend that need a login but no permission, and why each one is acceptable on a
+# public demo. ci/open-endpoints.py fails the image build when the product has one that is not listed here.
+# Before adding a line: can a visitor who shares the "demo" account use it to lock others out, store files, or
+# change what others see? If yes, block it in caddy/Caddyfile first.
+
+POST /admin/auth/login           # signing in
+POST /admin/auth/logout          # ends the caller's own session only
+POST /admin/auth/refresh-token   # renews the caller's own session only

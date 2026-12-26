@@ -1,0 +1,110 @@
+# The only public entry of the demo. Two sites, one per host name.
+{
+	{$CADDY_AUTO_HTTPS_OPTION:}
+}
+
+# Default: caddy owns 80/443 and issues an internal certificate. When an outer proxy terminates TLS on the
+# host, set CADDY_AUTO_HTTPS_OPTION="auto_https off" and CADDY_TLS_DIRECTIVE="" so caddy serves plain HTTP on its listen port;
+# that proxy must set X-Demo-Via-Edge so maintenance requests from outside are still served the 503 page.
+
+(maintenance_page) {
+	header Content-Type "text/html; charset=utf-8"
+	header Retry-After "120"
+	respond <<HTML
+		<!doctype html>
+		<html lang="zh-CN">
+		<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1">
+		<title>ArchForge 演示站正在重建</title>
+		</head>
+		<body style="font-family: system-ui, sans-serif; max-width: 32rem; margin: 20vh auto; padding: 0 1.5rem; text-align: center; color: #1f2937">
+		<h1 style="font-size: 1.5rem">演示站正在重建</h1>
+		<p style="line-height: 1.7; color: #4b5563">演示环境每天重置一次：恢复到初始数据，并更新到最新代码。通常两分钟内完成，请稍后刷新。</p>
+		<p style="line-height: 1.7; color: #4b5563">The demo is being rebuilt. It resets once a day and is usually back within two minutes.</p>
+		</body>
+		</html>
+		HTML 503
+}
+
+(demo_site) {
+	# a site anyone can post to must not be worth spamming
+	header X-Robots-Tag "noindex, nofollow"
+	{$CADDY_TLS_DIRECTIVE:tls internal}
+
+	request_body {
+		max_size 1MB
+	}
+
+	# bin/demo creates state/flags/maintenance while it rebuilds the stack. Its own checks come from the
+	# internal network and pass through, so it can test the site before visitors see it again. When an outer
+	# proxy on the host forwards from outside the docker network, it marks those requests with X-Demo-Via-Edge.
+	@maintenance {
+		file {
+			root /srv/flags
+			try_files /maintenance
+		}
+		not remote_ip {$INTERNAL_SUBNET:172.30.0.0/24}
+	}
+	@edge_maintenance {
+		header X-Demo-Via-Edge 1
+		file {
+			root /srv/flags
+			try_files /maintenance
+		}
+	}
+	handle @maintenance {
+		import maintenance_page
+	}
+	handle @edge_maintenance {
+		import maintenance_page
+	}
+}
+
+(refuse) {
+	header Content-Type "application/json; charset=utf-8"
+	respond `{"code":403,"message":"演示环境不开放这个操作"}` 403
+}
+
+{$DEMO_WEB_HOST} {
+	import demo_site
+
+	# The only writes a visitor may make: sign in and out, submit an article, change or delete their own.
+	# Everything else that is not a read is refused — registration, password changes, uploads, and any write
+	# endpoint the product adds later, until someone decides it is safe for shared public accounts.
+	@open_writes {
+		method POST PUT DELETE
+		path /api/auth/login /api/auth/logout /api/proxy/web/articles /api/proxy/web/user/articles/*
+	}
+	handle @open_writes {
+		reverse_proxy app:80
+	}
+
+	@other_writes not method GET HEAD OPTIONS
+	handle @other_writes {
+		import refuse
+	}
+
+	handle {
+		reverse_proxy app:80
+	}
+}
+
+{$DEMO_ADMIN_HOST} {
+	import demo_site
+
+	# Uploads. The article editor's image upload is allowed to whoever may write articles, which the public
+	# "demo" account may. The file manager's upload needs a permission that account lacks; it is closed here as
+	# well, so that a later change to the role cannot open it.
+	@closed {
+		method POST
+		path /api/admin/file/upload /api/admin/cms/file/upload
+	}
+	handle @closed {
+		import refuse
+	}
+
+	handle {
+		reverse_proxy app:8088
+	}
+}

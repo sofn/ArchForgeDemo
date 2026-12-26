@@ -1,0 +1,112 @@
+name: Build the demo image
+
+on:
+  schedule:
+    # 02:00 Asia/Shanghai, two hours before the host rebuilds: scheduled runs can start late
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-image
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout the demo repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ArchForgeDemo
+          persist-credentials: false
+
+      - name: Checkout ArchForge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/ArchForge
+          path: ArchForge
+          persist-credentials: false
+
+      - name: Checkout ArchForgeAdmin
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/ArchForgeAdmin
+          path: ArchForgeAdmin
+          persist-credentials: false
+
+      - name: Checkout ArchForgeWeb
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/ArchForgeWeb
+          path: ArchForgeWeb
+          persist-credentials: false
+
+      # before the build: a red run here means a person has to look at the product change, not at the image
+      - name: Refuse write endpoints nobody has reviewed for a public demo
+        run: python3 ArchForgeDemo/ci/open-endpoints.py ArchForge ArchForgeDemo/ci/reviewed-open-endpoints.txt
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: 25
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: ArchForgeWeb/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Build the all-in-one image
+        working-directory: ArchForge
+        run: ./archforge build --allinone
+
+      # the same command the host runs every night, against the image that was just built
+      - name: Start the demo from this image and run its checks
+        working-directory: ArchForgeDemo
+        run: |
+          cp .env.example .env
+          sed -i -e 's/^DEMO_WEB_HOST=.*/DEMO_WEB_HOST=demo.localhost/' \
+                 -e 's/^DEMO_ADMIN_HOST=.*/DEMO_ADMIN_HOST=admin-demo.localhost/' \
+                 -e 's|^APP_IMAGE=.*|APP_IMAGE=archforge:allinone|' .env
+          bin/demo init --no-cron
+          bin/demo rebuild
+
+      - name: Check what the entry lets a visitor do
+        working-directory: ArchForgeDemo
+        run: ci/check-entry.sh
+
+      - name: Show what went wrong
+        if: failure()
+        working-directory: ArchForgeDemo
+        run: |
+          bin/demo status || true
+          docker compose logs --tail 100 app || true
+          tail -n 60 state/logs/server-admin/error.log state/logs/server-web/error.log || true
+
+      - name: Label and push
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # ghcr.io wants the owner in lower case
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')/archforge-demo"
+          short() { git -C "$1" rev-parse --short=7 HEAD; }
+          sources="ArchForge@$(short ArchForge) ArchForgeAdmin@$(short ArchForgeAdmin) ArchForgeWeb@$(short ArchForgeWeb)"
+          tag="$(date -u +%Y%m%d)-$(short ArchForge)-$(short ArchForgeAdmin)-$(short ArchForgeWeb)"
+          # the labels are how `bin/demo status` names what is running and how `bin/demo rebuild` knows which
+          # old images are its own to delete
+          printf 'FROM archforge:allinone\nLABEL archforge.demo=1 archforge.demo.sources="%s" org.opencontainers.image.source="https://github.com/%s"\n' \
+            "$sources" "$GITHUB_REPOSITORY" | docker build -t "$image:latest" -t "$image:$tag" -
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image:latest"
+          docker push "$image:$tag"
+          echo "pushed $image:$tag ($sources)" >> "$GITHUB_STEP_SUMMARY"

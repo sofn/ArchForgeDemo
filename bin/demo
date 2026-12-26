@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# The ArchForge demo site on one host.
+#   bin/demo init [--no-cron]   once: fill in the secrets in .env and schedule the daily rebuild
+#   bin/demo rebuild            pull the newest image and start again from an empty database
+#                               (the first start, the daily job and a manual reset are this one command)
+#   bin/demo status             what is running and how the last rebuild went
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+LAST_GOOD=archforge-demo:last-good
+FLAG=state/flags/maintenance
+
+log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+die() { log "ERROR: $*" >&2; exit 1; }
+
+load_env() {
+  [ -f .env ] || die ".env is missing: cp .env.example .env, set the two host names, then run bin/demo init"
+  set -a
+  # shellcheck source=/dev/null
+  . ./.env
+  set +a
+  : "${DEMO_WEB_HOST:?}" "${DEMO_ADMIN_HOST:?}" "${APP_IMAGE:?}" "${DEMO_PASSWORD:?}"
+}
+
+# KEY=VALUE in .env, replacing the line when the key is already there
+set_env() {
+  local tmp; tmp=$(mktemp)
+  awk -v k="$1" -v v="$2" 'BEGIN { FS = "=" } $1 == k { print k "=" v; found = 1; next } { print } END { if (!found) print k "=" v }' .env > "$tmp"
+  cat "$tmp" > .env; rm -f "$tmp"
+}
+
+image_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
+
+cmd_init() {
+  command -v docker > /dev/null || die "docker is not installed"
+  docker compose version > /dev/null 2>&1 || die "the docker compose plugin is not installed"
+  command -v openssl > /dev/null || die "openssl is not installed"
+  load_env
+  case "$DEMO_WEB_HOST $DEMO_ADMIN_HOST" in *example.com*) die "set DEMO_WEB_HOST and DEMO_ADMIN_HOST in .env first" ;; esac
+  [ -n "${DB_PASSWORD:-}" ] || set_env DB_PASSWORD "$(openssl rand -hex 16)"
+  # PKCS#8, base64 on one line, is the form the backend reads. `genrsa | pkcs8 -topk8` gives it on OpenSSL and
+  # LibreSSL alike; `genpkey -outform DER` does not on LibreSSL.
+  [ -n "${ARCH_FORGE_RSA_PRIVATE_KEY:-}" ] || set_env ARCH_FORGE_RSA_PRIVATE_KEY \
+    "$(openssl genrsa 2048 2> /dev/null | openssl pkcs8 -topk8 -nocrypt -outform DER | base64 | tr -d '\n')"
+  [ -n "${ADMIN_PASSWORD:-}" ] || set_env ADMIN_PASSWORD "$(openssl rand -hex 12)"
+  chmod 600 .env
+  mkdir -p state/flags state/logs
+  load_env
+  docker compose config -q
+  [ "${1:-}" = "--no-cron" ] || install_cron
+  log "init done. The admin password is ADMIN_PASSWORD in .env. Next: bin/demo rebuild"
+}
+
+install_cron() {
+  local at=${REBUILD_AT:-04:00} zone=${TZ:-Asia/Shanghai} minute_hour line others
+  # cron runs in the host's zone: translate REBUILD_AT from the demo's zone (GNU date)
+  minute_hour=$(env -u TZ date -d "TZ=\"$zone\" $at" '+%M %H') || die "cannot read REBUILD_AT=$at in zone $zone"
+  line="$minute_hour * * * cd $PWD && bin/demo rebuild >> state/rebuild.log 2>&1"
+  # read the table completely before writing it back; every line that is not ours stays
+  others=$(crontab -l 2> /dev/null | grep -vF "cd $PWD && bin/demo rebuild" || true)
+  { [ -z "$others" ] || printf '%s\n' "$others"; printf '%s\n' "$line"; } | crontab -
+  log "daily rebuild scheduled: $line"
+}
+
+# one rebuild at a time; the lock of a rebuild that died is taken over
+lock() {
+  mkdir -p state
+  if ! mkdir state/lock 2> /dev/null; then
+    local pid; pid=$(cat state/lock/pid 2> /dev/null || true)
+    if [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; then die "another rebuild is running (pid $pid)"; fi
+    log "WARN: taking over the lock of a rebuild that died (pid ${pid:-unknown})"
+  fi
+  echo $$ > state/lock/pid
+  trap 'rm -rf state/lock' EXIT
+}
+
+# PGTZ: the application stores local wall-clock times; NOW() in the seed must mean the same clock
+seed() {
+  cat seed/*.sql | docker compose exec -T -e PGTZ="${TZ:-Asia/Shanghai}" postgres psql -U archforge -d archforge \
+    -q -v ON_ERROR_STOP=1 --single-transaction -v demo_password="$DEMO_PASSWORD" \
+    -v admin_password="$ADMIN_PASSWORD" -v admin_host="$DEMO_ADMIN_HOST" -f -
+}
+
+# curl inside the app container, always connecting to caddy: the request takes the path a visitor's takes,
+# whatever the host names resolve to. Requests from the internal network pass the maintenance page.
+fetch() { docker compose exec -T app curl -sk -m 20 --connect-to ::caddy: "$@"; }
+status_of() { fetch -o /dev/null -w '%{http_code}' "$@"; }
+
+check() { # check <what> <expected> <actual>
+  if [ "$2" = "$3" ]; then log "  ok    $1"; else log "  FAIL  $1 (expected $2, got $3)"; smoke_failed=1; fi
+}
+
+smoke() {
+  # DEMO_SCHEME is the scheme caddy speaks internally: https by default, http when an outer proxy on the host
+  # terminates TLS. The browser's Origin stays https, which is what SITE_URL and CORS_ALLOWED_ORIGINS expect.
+  local scheme=${DEMO_SCHEME:-https}
+  local web=$scheme://$DEMO_WEB_HOST admin=$scheme://$DEMO_ADMIN_HOST public_web=https://$DEMO_WEB_HOST
+  local json='Content-Type: application/json' smoke_failed=0
+  # built here, not inside "$(...)": bash 3.2 keeps the backslashes of \" there and sends broken JSON
+  local demo_login="{\"username\":\"demo\",\"password\":\"$DEMO_PASSWORD\"}"
+  check "the C-end home page opens" 200 "$(status_of "$web/zh")"
+  check "the C-end lists the welcome article" 1 \
+    "$(fetch "$web/api/proxy/web/articles?pageSize=50" | grep -c 'welcome-to-the-demo')"
+  check "the admin console opens" 200 "$(status_of "$admin/")"
+  # with a private key the backend cannot read, it starts and looks healthy, and nobody can sign in
+  check "the admin console can encrypt a login" 1 \
+    "$(fetch "$admin/api/admin/auth/getConfig" | grep -c '"rsaPublicKey":"[A-Za-z0-9+/=]\{100,\}"')"
+  check "demo signs in with the public password" 200 "$(status_of -H "$json" -H "Origin: $public_web" \
+    -d "$demo_login" "$web/api/auth/login")"
+  check "admin no longer has the initial password" 401 "$(status_of -H "$json" -H "Origin: $public_web" \
+    -d '{"username":"admin","password":"admin123"}' "$web/api/auth/login")"
+  check "changing a password is refused at the entry" 403 "$(status_of -X POST -H "$json" -H "Origin: $public_web" \
+    -d '{}' "$web/api/proxy/web/user/change-password")"
+  check "uploading is refused at the entry" 403 "$(status_of -X POST "$admin/api/admin/file/upload")"
+  [ "$smoke_failed" = 0 ]
+}
+
+# an empty database, the given image, the demo content, and proof that the result is usable
+fresh_start() {
+  export APP_IMAGE=$1
+  log "starting $1 ($(image_id "$1" | cut -c8-19)) from an empty database"
+  docker compose up -d --wait caddy postgres redis > /dev/null 2>&1 \
+    || { log "ERROR: caddy, postgres or redis did not start"; return 1; }
+  docker compose exec -T caddy caddy reload --config /etc/caddy/Caddyfile > /dev/null 2>&1 \
+    || log "WARN: caddy refused caddy/Caddyfile and keeps the configuration it had"
+  docker compose rm -sf app > /dev/null 2>&1
+  docker compose exec -T postgres psql -U archforge -d postgres -q -v ON_ERROR_STOP=1 \
+    -c 'DROP DATABASE IF EXISTS archforge WITH (FORCE)' -c 'CREATE DATABASE archforge' || return 1
+  docker compose exec -T redis redis-cli flushall > /dev/null || return 1
+  # the two backends migrate the empty database themselves; the admin backend then loads the product's demo data
+  docker compose up -d --wait --wait-timeout 300 app > /dev/null 2>&1 \
+    || { log "ERROR: the application did not become healthy"; return 1; }
+  seed || { log "ERROR: the demo content could not be loaded"; return 1; }
+  smoke
+}
+
+cmd_rebuild() {
+  load_env
+  lock
+  local started wanted=$APP_IMAGE result=failed
+  started=$(date +%s)
+  mkdir -p state/flags state/logs
+  if docker compose pull -q app > /dev/null 2>&1; then
+    log "pulled $wanted"
+  else
+    log "WARN: could not pull $wanted; using the copy on this host"
+  fi
+  [ -n "$(image_id "$wanted")" ] || die "there is no image $wanted on this host and it cannot be pulled; nothing was changed"
+
+  touch "$FLAG"
+  if fresh_start "$wanted"; then
+    docker tag "$wanted" "$LAST_GOOD"
+    result=ok
+  elif [ -n "$(image_id "$LAST_GOOD")" ] && [ "$(image_id "$LAST_GOOD")" != "$(image_id "$wanted")" ]; then
+    log "WARN: $wanted does not work; going back to the last image that did"
+    if fresh_start "$LAST_GOOD"; then result=rolled-back; fi
+  fi
+
+  printf 'time=%s result=%s image=%s seconds=%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$result" \
+    "$(image_id "$APP_IMAGE" | cut -c8-19)" "$(($(date +%s) - started))" > state/last-rebuild
+  [ "$result" != failed ] || die "the site stays on the maintenance page. If every check says 000, caddy has no \
+certificate yet (DNS records? docker compose logs caddy). Otherwise: state/logs and docker compose logs app"
+  rm -f "$FLAG"
+  # yesterday's image lost its tag to today's; only images this demo built carry the label
+  docker image prune -f --filter label=archforge.demo=1 > /dev/null
+  log "done: $(cat state/last-rebuild)"
+  [ "$result" = ok ] || exit 2
+}
+
+cmd_status() {
+  load_env
+  echo "last rebuild:     $(cat state/last-rebuild 2> /dev/null || echo never)"
+  echo "maintenance page: $([ -e "$FLAG" ] && echo ON || echo off)"
+  echo "built from:       $(docker image inspect -f '{{index .Config.Labels "archforge.demo.sources"}}' \
+    "$(docker compose ps -q app 2> /dev/null | xargs -r docker inspect -f '{{.Image}}' 2> /dev/null)" 2> /dev/null || echo unknown)"
+  docker compose ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'
+}
+
+case "${1:-}" in
+  init) shift; cmd_init "$@" ;;
+  rebuild) cmd_rebuild ;;
+  status) cmd_status ;;
+  *) sed -n '2,6p' "$0"; exit 64 ;;
+esac
