@@ -88,6 +88,7 @@ HTTPS_PORT=18443
 CADDY_AUTO_HTTPS_OPTION="auto_https off"
 CADDY_TLS_DIRECTIVE=
 CADDY_SITE_PORT=:80
+CADDY_XFF_DIRECTIVE="header_up X-Forwarded-For {http.request.header.X-Forwarded-For}"
 DEMO_SCHEME=http
 TRUSTED_PROXY_HOPS=3
 ```

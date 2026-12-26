@@ -23,6 +23,7 @@ services:
       CADDY_AUTO_HTTPS_OPTION: ${CADDY_AUTO_HTTPS_OPTION-}
       CADDY_TLS_DIRECTIVE: ${CADDY_TLS_DIRECTIVE-tls internal}
       CADDY_SITE_PORT: ${CADDY_SITE_PORT-}
+      CADDY_XFF_DIRECTIVE: ${CADDY_XFF_DIRECTIVE-}
     volumes:
       # directories, not single files: a file mount keeps showing the old file after git replaces it
       - ./caddy:/etc/caddy:ro
