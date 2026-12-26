@@ -31,6 +31,20 @@ set_env() {
 
 image_id() { docker image inspect -f '{{.Id}}' "$1" 2>/dev/null || true; }
 
+# Let docker itself check for overlaps and pick a /24 for the internal network, which TRUSTED_PROXIES names.
+pick_subnet() {
+  local net
+  for net in 172.30.0.0/24 172.31.0.0/24 172.32.0.0/24 172.33.0.0/24 172.34.0.0/24 \
+             172.35.0.0/24 172.36.0.0/24 172.37.0.0/24 172.38.0.0/24 172.39.0.0/24; do
+    if docker network create --driver bridge --subnet "$net" archforge-demo-subnet-probe >/dev/null 2>&1; then
+      docker network rm archforge-demo-subnet-probe >/dev/null
+      printf '%s\n' "$net"
+      return 0
+    fi
+  done
+  return 1
+}
+
 cmd_init() {
   command -v docker > /dev/null || die "docker is not installed"
   docker compose version > /dev/null 2>&1 || die "the docker compose plugin is not installed"
@@ -43,6 +57,7 @@ cmd_init() {
   [ -n "${ARCH_FORGE_RSA_PRIVATE_KEY:-}" ] || set_env ARCH_FORGE_RSA_PRIVATE_KEY \
     "$(openssl genrsa 2048 2> /dev/null | openssl pkcs8 -topk8 -nocrypt -outform DER | base64 | tr -d '\n')"
   [ -n "${ADMIN_PASSWORD:-}" ] || set_env ADMIN_PASSWORD "$(openssl rand -hex 12)"
+  [ -n "${INTERNAL_SUBNET:-}" ] || set_env INTERNAL_SUBNET     "$(pick_subnet || die "no free /24 for INTERNAL_SUBNET; set one in .env")"
   chmod 600 .env
   mkdir -p state/flags state/logs
   load_env
