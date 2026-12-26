@@ -90,13 +90,15 @@ CADDY_TLS_DIRECTIVE=
 CADDY_SITE_PORT=:80
 CADDY_XFF_DIRECTIVE="header_up X-Forwarded-For {http.request.header.X-Forwarded-For}"
 DEMO_SCHEME=http
-TRUSTED_PROXY_HOPS=3
+TRUSTED_PROXY_HOPS=1
 ```
 
 The outer proxy must terminate TLS with a certificate covering both host names, forward HTTP to
 `127.0.0.1:18080`, and set `X-Forwarded-Proto: https`, `X-Forwarded-For: $remote_addr` (replace, do not append, so
 a forged header cannot buy a new rate-limit bucket) and `X-Demo-Via-Edge: 1` (so the maintenance page also covers
-visitors coming from outside the docker network). Example nginx vhost:
+visitors coming from outside the docker network). Because `CADDY_XFF_DIRECTIVE` replaces caddy's usual
+append-with-peer behavior, only the nginx inside the image is a trusted hop (`TRUSTED_PROXY_HOPS=1`). Example nginx
+vhost:
 
 ```nginx
 server {
