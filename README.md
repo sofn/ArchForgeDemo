@@ -85,7 +85,7 @@ Do not stop the host's existing web server. Caddy can sit behind it: set these i
 CADDY_BIND_HOST=127.0.0.1:
 HTTP_PORT=18080
 HTTPS_PORT=18443
-CADDY_AUTO_HTTPS_OPTION=auto_https off
+CADDY_AUTO_HTTPS_OPTION="auto_https off"
 CADDY_TLS_DIRECTIVE=
 DEMO_SCHEME=http
 TRUSTED_PROXY_HOPS=3
@@ -114,8 +114,9 @@ server {
 ```
 
 On a host with less than 4 GB of free memory, also lower the JVM heaps in `.env`, for example
-`JAVA_ADMIN_OPTS=-Xmx384m -DLOG_PATH=/app/logs/server-admin -Darch-forge.flyway.demo-data=true` and
-`JAVA_WEB_OPTS=-Xmx256m -DLOG_PATH=/app/logs/server-web`.
+`JAVA_ADMIN_OPTS="-Xmx384m -DLOG_PATH=/app/logs/server-admin -Darch-forge.flyway.demo-data=true"` and
+`JAVA_WEB_OPTS="-Xmx256m -DLOG_PATH=/app/logs/server-web"` (quote values containing spaces: `bin/demo` sources
+`.env` as shell).
 
 ## Operate
 
