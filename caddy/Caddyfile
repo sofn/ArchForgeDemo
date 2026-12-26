@@ -4,7 +4,7 @@
 }
 
 # Default: caddy owns 80/443 and issues an internal certificate. When an outer proxy terminates TLS on the
-# host, set CADDY_AUTO_HTTPS_OPTION="auto_https off" and CADDY_TLS_DIRECTIVE="" so caddy serves plain HTTP on its listen port;
+# host, set CADDY_AUTO_HTTPS_OPTION="auto_https off", CADDY_TLS_DIRECTIVE="" and CADDY_SITE_PORT=":80" so caddy serves plain HTTP on its listen port;
 # that proxy must set X-Demo-Via-Edge so maintenance requests from outside are still served the 503 page.
 
 (maintenance_page) {
@@ -61,12 +61,26 @@
 	}
 }
 
+# Visitors always reach the demo over HTTPS. In outer-proxy mode caddy itself receives plain HTTP, so pass the
+# public scheme explicitly or the BFF rejects the browser's https Origin as a mismatch.
+(web_upstream) {
+	reverse_proxy app:80 {
+		header_up X-Forwarded-Proto https
+	}
+}
+
+(admin_upstream) {
+	reverse_proxy app:8088 {
+		header_up X-Forwarded-Proto https
+	}
+}
+
 (refuse) {
 	header Content-Type "application/json; charset=utf-8"
 	respond `{"code":403,"message":"演示环境不开放这个操作"}` 403
 }
 
-{$DEMO_WEB_HOST} {
+{$DEMO_WEB_HOST}{$CADDY_SITE_PORT:} {
 	import demo_site
 
 	# The only writes a visitor may make: sign in and out, submit an article, change or delete their own.
@@ -77,7 +91,7 @@
 		path /api/auth/login /api/auth/logout /api/proxy/web/articles /api/proxy/web/user/articles/*
 	}
 	handle @open_writes {
-		reverse_proxy app:80
+		import web_upstream
 	}
 
 	@other_writes not method GET HEAD OPTIONS
@@ -86,11 +100,11 @@
 	}
 
 	handle {
-		reverse_proxy app:80
+		import web_upstream
 	}
 }
 
-{$DEMO_ADMIN_HOST} {
+{$DEMO_ADMIN_HOST}{$CADDY_SITE_PORT:} {
 	import demo_site
 
 	# Uploads. The article editor's image upload is allowed to whoever may write articles, which the public
@@ -105,6 +119,6 @@
 	}
 
 	handle {
-		reverse_proxy app:8088
+		import admin_upstream
 	}
 }
