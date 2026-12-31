@@ -15,7 +15,7 @@ json='Content-Type: application/json' failed=0
 # a visitor: a container on the edge network, the one the published ports lead to. It always connects to caddy,
 # whatever the two names resolve to.
 visitor() {
-  docker run --rm -i --network archforge-demo_edge curlimages/curl:8.11.1 -sk -m 20 --connect-to ::caddy: "$@"
+  docker run --rm -i --network "${COMPOSE_PROJECT_NAME:-archforge-demo}_edge" curlimages/curl:8.11.1 -sk -m 20 --connect-to ::caddy: "$@"
 }
 status() { visitor -o /dev/null -w '%{http_code}' "$@"; }
 # a write the way the browser sends one
@@ -50,6 +50,10 @@ expect "a refusal says why" '{"code":403,"message":"演示环境不开放这个�
 expect "the admin API reaches the application" 401 "$(status -X POST -H "$json" -d '{}' "$admin/api/admin/task")"
 expect "the file manager's upload is refused" 403 "$(status -X POST "$admin/api/admin/file/upload")"
 expect "the article editor's upload is refused" 403 "$(status -X POST "$admin/api/admin/cms/file/upload")"
+expect "changing a shared admin password is refused" 403 "$(status -X POST "$admin/api/admin/user/change-password")"
+for path in setup confirm disable recovery-codes; do
+  expect "changing shared TOTP settings ($path) is refused" 403 "$(status -X POST "$admin/api/admin/user/totp/$path")"
+done
 
 expect "a 2 MB request is refused" 413 "$(head -c 2000000 /dev/zero | tr '\0' a \
   | status -H "$json" -H "Origin: $public_web" --data-binary @- "$web/api/auth/login")"

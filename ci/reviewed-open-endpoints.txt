@@ -6,3 +6,4 @@
 POST /admin/auth/login           # signing in
 POST /admin/auth/logout          # ends the caller's own session only
 POST /admin/auth/refresh-token   # renews the caller's own session only
+POST /admin/user/change-password # blocked at caddy; shared public accounts must keep their password

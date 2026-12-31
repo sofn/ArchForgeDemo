@@ -104,7 +104,7 @@ jobs:
           tag="$(date -u +%Y%m%d)-$(short ArchForge)-$(short ArchForgeAdmin)-$(short ArchForgeWeb)"
           # the labels are how `bin/demo status` names what is running and how `bin/demo rebuild` knows which
           # old images are its own to delete
-          printf 'FROM archforge:allinone\nLABEL archforge.demo=1 archforge.demo.sources="%s" org.opencontainers.image.source="https://github.com/%s"\n' \
+          printf 'FROM archforge:allinone\nLABEL archforge.demo=1 archforge.demo.project="archforge-demo" archforge.demo.sources="%s" org.opencontainers.image.source="https://github.com/%s"\n' \
             "$sources" "$GITHUB_REPOSITORY" | docker build -t "$image:latest" -t "$image:$tag" -
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$image:latest"
