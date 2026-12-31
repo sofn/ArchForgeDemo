@@ -34,8 +34,9 @@ password recovery and uploads (refused by caddy with
 "演示环境不开放这个操作"); the log, online-user and monitoring pages (they show other visitors' addresses); the
 chat page (no model key); the meta-table pages (their list endpoint does not exist under the `prod` profile).
 
-System-management write controls follow the account's permissions. The gateway closes shared-account password
-and TOTP settings independently of the product's permissions.
+The linked ArchForgeAdmin permission-control PR makes system-management write controls follow the account's
+permissions after it is merged and the demo image is rebuilt. Until then, the backend rejects unauthorized
+writes. The gateway closes shared-account password and TOTP settings independently of product permissions.
 
 ## How it works
 
