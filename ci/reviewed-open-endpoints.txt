@@ -7,3 +7,8 @@ POST /admin/auth/login           # signing in
 POST /admin/auth/logout          # ends the caller's own session only
 POST /admin/auth/refresh-token   # renews the caller's own session only
 POST /admin/user/change-password # blocked at caddy; shared public accounts must keep their password
+POST /admin/auth/totp/verify      # second-factor sign-in step; needs a one-time login challenge and demo accounts have TOTP disabled
+POST /admin/user/totp/setup       # blocked at caddy; shared public accounts must not bind TOTP
+POST /admin/user/totp/confirm     # blocked at caddy; shared public accounts must not confirm TOTP binding
+POST /admin/user/totp/disable     # blocked at caddy; shared public accounts must not disable TOTP
+POST /admin/user/totp/recovery-codes # blocked at caddy; shared public accounts must not rotate recovery codes

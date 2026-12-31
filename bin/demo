@@ -97,6 +97,19 @@ seed() {
     -v admin_password="$ADMIN_PASSWORD" -v admin_host="$DEMO_ADMIN_HOST" -f -
 }
 
+bootstrap_meta() {
+  # DDL belongs to Flyway. Definition import only registers the git-managed definition, never runs DDL.
+  docker compose stop app > /dev/null || return 1
+  docker compose run --rm --no-deps meta-migrate || return 1
+  docker compose run --rm --no-deps --entrypoint java app --enable-preview --enable-native-access=ALL-UNNAMED \
+    -Xmx256m -DLOG_PATH=/app/logs/meta-import -jar /app/server-admin.jar \
+    --arch-forge.meta.sync.mode=import --arch-forge.meta.sync.dir=/app/meta \
+    --arch-forge.meta.sync.table=demo_inventory --arch-forge.meta.sync.apply=true \
+    --arch-forge.scheduler.enabled=false --arch-forge.meta.source=db \
+    --spring.main.web-application-type=none || return 1
+  docker compose up -d --wait --wait-timeout 300 app > /dev/null 2>&1
+}
+
 # curl inside the app container, always connecting to caddy: the request takes the path a visitor's takes,
 # whatever the host names resolve to. Requests from the internal network pass the maintenance page.
 fetch() { docker compose exec -T app curl -sk -m 20 --connect-to ::caddy: "$@"; }
@@ -146,7 +159,9 @@ fresh_start() {
   # the two backends migrate the empty database themselves; the admin backend then loads the product's demo data
   docker compose up -d --wait --wait-timeout 300 app > /dev/null 2>&1 \
     || { log "ERROR: the application did not become healthy"; return 1; }
+  bootstrap_meta || { log "ERROR: the git-managed demo table could not be migrated or imported"; return 1; }
   seed || { log "ERROR: the demo content could not be loaded"; return 1; }
+  python3 ci/check-meta.py || { log "ERROR: the demo inventory acceptance failed"; return 1; }
   smoke
 }
 

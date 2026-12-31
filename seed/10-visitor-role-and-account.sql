@@ -13,7 +13,7 @@ WHERE NOT EXISTS (SELECT 1 FROM sys_role WHERE role_key = 'demo-visitor');
 --   the four menu entries without one    the folders and links those pages hang under
 -- Not granted, on purpose: every add / edit / remove / export / import / resetPwd of system management,
 -- monitor:* (other visitors' IP addresses, host details), tool:swagger:list, chatai:use, uploads, and
--- meta-table:* (its list endpoint does not exist under the prod profile, so the page would only show an error).
+-- meta-table:* (designer privileges). The inventory runtime table is granted separately in 40-meta-table.sql.
 -- A menu the product adds later is not granted until it is listed here.
 INSERT INTO sys_role_menu (role_id, menu_id)
 SELECT r.role_id, m.menu_id
@@ -26,9 +26,14 @@ FROM sys_role r
 WHERE r.role_key = 'demo-visitor'
 ON CONFLICT DO NOTHING;
 
+-- Runs after core Flyway (including V31, which defaults password_change_required to TRUE for new rows) and
+-- before 20-passwords.sql. Caddy blocks password changes on the public demo, so seed rows start exempt here
+-- and 20-passwords.sql keeps all five freshly-password-set accounts exempt (demo-only SQL, no Java username logic).
 INSERT INTO sys_user (role_id, dept_id, username, nickname, user_type, email, phone_number, sex, avatar, password, status,
-                      is_admin, creator_id, create_time, remark, deleted)
-SELECT r.role_id, 100, 'demo', '演示访客', 0, 'demo@demo.archforge.local', '', 0, '', '', 1, 0, 1, NOW(), '演示站', 0
+                      is_admin, creator_id, create_time, remark, deleted, password_change_required,
+                      password_changed_at)
+SELECT r.role_id, 100, 'demo', '演示访客', 0, 'demo@demo.archforge.local', '', 0, '', '', 1, 0, 1, NOW(), '演示站', 0, FALSE,
+       CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
 FROM sys_role r
 WHERE r.role_key = 'demo-visitor'
   AND NOT EXISTS (SELECT 1 FROM sys_user u WHERE u.username = 'demo');

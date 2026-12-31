@@ -18,8 +18,9 @@ visitor() {
   docker run --rm -i --network "${COMPOSE_PROJECT_NAME:-archforge-demo}_edge" curlimages/curl:8.11.1 -sk -m 20 --connect-to ::caddy: "$@"
 }
 status() { visitor -o /dev/null -w '%{http_code}' "$@"; }
-# a write the way the browser sends one
+# a write the way the browser sends one (admin console origin for admin routes, so CORS does not pre-empt the gate)
 write() { status -X "$1" -H "$json" -H "Origin: $public_web" -d '{}' "$2"; }
+admin_write() { status -X "$1" -H "$json" -H "Origin: $admin" -d '{}' "$2"; }
 expect() { # expect <what> <expected> <actual>
   if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1 (expected $2, got $3)"; failed=1; fi
 }
@@ -54,6 +55,17 @@ expect "changing a shared admin password is refused" 403 "$(status -X POST "$adm
 for path in setup confirm disable recovery-codes; do
   expect "changing shared TOTP settings ($path) is refused" 403 "$(status -X POST "$admin/api/admin/user/totp/$path")"
 done
+for path in /api/admin/meta-table/other/data/create /api/admin/meta-table/demo_inventory/schema-preview \
+  /api/admin/meta-table/designer/list /api/admin/meta-table/demo_inventory/import; do
+  expect "metadata design or other table ($path) is refused" 403 "$(admin_write POST "$admin$path")"
+done
+expect "inventory create reaches the authenticated backend" 401 \
+  "$(admin_write POST "$admin/api/admin/meta-table/demo_inventory/data/create")"
+expect "inventory update reaches the authenticated backend" 401 \
+  "$(admin_write PUT "$admin/api/admin/meta-table/demo_inventory/data/1")"
+expect "inventory delete reaches the authenticated backend" 401 \
+  "$(admin_write POST "$admin/api/admin/meta-table/demo_inventory/data/1/delete")"
+python3 ci/check-meta.py
 
 expect "a 2 MB request is refused" 413 "$(head -c 2000000 /dev/zero | tr '\0' a \
   | status -H "$json" -H "Origin: $public_web" --data-binary @- "$web/api/auth/login")"
