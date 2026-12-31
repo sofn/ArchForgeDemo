@@ -140,6 +140,15 @@ On a host with less than 4 GB of free memory, also lower the JVM heaps in `.env`
 
 ## Operate
 
+After the monitoring PR is merged, `Demo Site Monitor` probes both HTTPS applications and the seeded article
+API every 15 minutes. Invalid TLS, timeouts, maintenance responses and invalid API data fail the run. It creates
+one outage issue, updates it while the fault persists, and closes only its own bot-created reports on recovery.
+The probe JSON remains attached even when a run fails.
+
+Run `python3 ci/check-site.py` for a read-only probe. Local validation uses
+`python3 -m unittest discover -s ci -p test_check_site.py` and `node --test ci/test_monitor_issue.mjs`;
+the issue tests use a mocked GitHub client and create no real issues.
+
 | I want to | Do |
 |---|---|
 | see what is running | `bin/demo status` |

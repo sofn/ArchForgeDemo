@@ -41,6 +41,11 @@ jobs:
           persist-credentials: false
       - name: Check reviewed public writes
         run: python3 ArchForgeDemo/ci/open-endpoints.py ArchForge ArchForgeDemo/ci/reviewed-open-endpoints.txt
+      - name: Check monitor failures, recovery and issue ownership
+        working-directory: ArchForgeDemo
+        run: |
+          python3 -m unittest discover -s ci -p test_check_site.py
+          node --test ci/test_monitor_issue.mjs
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
