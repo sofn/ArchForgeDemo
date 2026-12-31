@@ -29,18 +29,22 @@ ArchForgeWeb; nothing here changes it.
 | `demo.lead`, `demo.dev`, `demo.market` | the same | tasks and the dashboard only; they see 6, 4 and 4 tasks (data scope) | the same as `demo` |
 | `admin` | `ADMIN_PASSWORD` in `.env`, not public | everything | — |
 
-Closed on purpose: registration, password changes, password recovery and uploads (refused by caddy with
+Closed on purpose: registration, password changes, TOTP binding/disable/recovery-code changes, profile updates,
+password recovery and uploads (refused by caddy with
 "演示环境不开放这个操作"); the log, online-user and monitoring pages (they show other visitors' addresses); the
 chat page (no model key); the meta-table pages (their list endpoint does not exist under the `prod` profile).
 
-The system-management pages still show their add, edit and delete buttons to `demo`; pressing one answers
-"没有访问权限". The backend decides, the buttons are only not hidden.
+System-management write controls follow the account's permissions. The gateway closes shared-account password
+and TOTP settings independently of the product's permissions.
 
 ## How it works
 
 - **Every day at 02:00 (Asia/Shanghai)** the workflow `Build the demo image` checks out the three product
   repositories, builds the all-in-one image, starts this demo from it on the runner with the command the host
   uses, checks what the entry lets a visitor do, and only then pushes `ghcr.io/<owner>/archforge-demo:latest`.
+- **On a pull request**, `Demo PR` builds and checks the same stack with read-only repository permissions.
+  It does not publish an image. Product repositories use their current `main`; linked product changes must be
+  merged before their behavior is visible in the daily demo.
 - **Every day at `REBUILD_AT` (default 04:00)** the host runs `bin/demo rebuild`:
   1. pull the image (if that fails, keep the one already here);
   2. switch the maintenance page on;
@@ -53,7 +57,18 @@ The system-management pages still show their add, edit and delete buttons to `de
 
 A reset and an update are the same operation, so there is one command for both.
 
+For local checks, set `COMPOSE_PROJECT_NAME` to a unique name and use free ports. The last-good image tag and
+image pruning are restricted to that project. New published demo images carry the `archforge.demo.project`
+label; older unlabeled images are retained rather than removed across projects. Run `ci/check-entry.sh` only on
+an isolated test stack because it deliberately enables maintenance mode.
+
 ## Set up once
+
+Preview the proposed main protection with `python3 ci/protect-main.py --repo sofn/ArchForgeDemo`. After reviewing
+the `Demo PR` check and the settings in `.github/main-protection.json`, the owner may add `--apply` to protect an
+unprotected branch. The script preserves existing protection. Admin bypass remains available for the project's
+single owner; other contributors need an approved pull request and passing checks. No settings change occurs
+during the preview or the PR build.
 
 **GitHub**
 

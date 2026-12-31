@@ -111,12 +111,11 @@
 {$DEMO_ADMIN_HOST}{$CADDY_SITE_PORT:} {
 	import demo_site
 
-	# Uploads. The article editor's image upload is allowed to whoever may write articles, which the public
-	# "demo" account may. The file manager's upload needs a permission that account lacks; it is closed here as
-	# well, so that a later change to the role cannot open it.
+	# Shared accounts must keep their passwords and security settings. Close account-security writes before
+	# the upstream, along with uploads, independently of the permissions supplied by the product.
 	@closed {
-		method POST
-		path /api/admin/file/upload /api/admin/cms/file/upload
+		method POST PUT PATCH DELETE
+		path /api/admin/file/upload /api/admin/cms/file/upload /api/admin/user/change-password /api/admin/user/totp/*
 	}
 	handle @closed {
 		import refuse

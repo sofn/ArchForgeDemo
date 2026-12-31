@@ -19,6 +19,7 @@ load_env() {
   # shellcheck source=/dev/null
   . ./.env
   set +a
+  LAST_GOOD="${COMPOSE_PROJECT_NAME:-archforge-demo}:last-good"
   : "${DEMO_WEB_HOST:?}" "${DEMO_ADMIN_HOST:?}" "${APP_IMAGE:?}" "${DEMO_PASSWORD:?}"
 }
 
@@ -179,7 +180,8 @@ cmd_rebuild() {
 certificate yet (DNS records? docker compose logs caddy). Otherwise: state/logs and docker compose logs app"
   rm -f "$FLAG"
   # yesterday's image lost its tag to today's; only images this demo built carry the label
-  docker image prune -f --filter label=archforge.demo=1 > /dev/null
+  docker image prune -f --filter label=archforge.demo=1 \
+    --filter "label=archforge.demo.project=${COMPOSE_PROJECT_NAME:-archforge-demo}" > /dev/null
   log "done: $(cat state/last-rebuild)"
   [ "$result" = ok ] || exit 2
 }

@@ -1,0 +1,78 @@
+name: Demo PR
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Demo PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ArchForgeDemo
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/ArchForge
+          path: ArchForge
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/ArchForgeAdmin
+          path: ArchForgeAdmin
+          ref: main
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/ArchForgeWeb
+          path: ArchForgeWeb
+          ref: main
+          persist-credentials: false
+      - name: Check reviewed public writes
+        run: python3 ArchForgeDemo/ci/open-endpoints.py ArchForge ArchForgeDemo/ci/reviewed-open-endpoints.txt
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: zulu
+          java-version: 25
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: ArchForgeWeb/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Build the product image
+        working-directory: ArchForge
+        run: ./archforge build --allinone
+      - name: Rebuild and check the demo
+        working-directory: ArchForgeDemo
+        run: |
+          cp .env.example .env
+          sed -i -e 's/^DEMO_WEB_HOST=.*/DEMO_WEB_HOST=demo.localhost/' \
+                 -e 's/^DEMO_ADMIN_HOST=.*/DEMO_ADMIN_HOST=admin-demo.localhost/' \
+                 -e 's|^APP_IMAGE=.*|APP_IMAGE=archforge:allinone|' .env
+          bin/demo init --no-cron
+          bin/demo rebuild
+          ci/check-entry.sh
+      - name: Preserve failure evidence
+        if: failure()
+        working-directory: ArchForgeDemo
+        run: docker compose logs --no-color > demo-container.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: failure()
+        with:
+          name: demo-pr-failure
+          path: |
+            ArchForgeDemo/demo-container.log
+            ArchForgeDemo/state/logs/
+            ArchForgeDemo/state/last-rebuild
