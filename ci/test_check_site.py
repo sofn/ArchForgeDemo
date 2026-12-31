@@ -91,10 +91,17 @@ class CheckSiteTest(unittest.TestCase):
         self.server.responses["/"] = (503, "Maintenance")
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
             output = Path(folder) / "report.json"
-            result = checker.main(["--web-url", self.url, "--admin-url", self.url,
-                                   "--allow-http", "--output", str(output)])
+            with patch.object(checker, "REPORT_PATH", output):
+                result = checker.main(["--web-url", self.url, "--admin-url", self.url,
+                                       "--allow-http", "--output", "state/site-probe.json"])
             self.assertEqual(1, result)
             self.assertFalse(json.loads(output.read_text())["ok"])
+
+    def test_cli_rejects_arbitrary_output_paths(self):
+        for output in ("../../victim.txt", "/tmp/victim.txt", "state/other.json"):
+            with self.subTest(output=output), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    checker.main(["--output", output])
 
 
 if __name__ == "__main__":

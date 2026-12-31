@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 MAX_BODY = 1024 * 1024
+REPORT_PATH = Path(__file__).resolve().parents[1] / "state/site-probe.json"
 
 
 def site_url(value, allow_http=False):
@@ -73,7 +74,8 @@ def main(argv=None):
     parser.add_argument("--web-url", default="https://demo.lesofn.com")
     parser.add_argument("--admin-url", default="https://admin-demo.lesofn.com")
     parser.add_argument("--timeout", type=float, default=15)
-    parser.add_argument("--output", type=Path)
+    parser.add_argument("--output", choices=["state/site-probe.json"],
+                        help="Write the report to this repository's fixed state/site-probe.json")
     parser.add_argument("--allow-http", action="store_true", help="Local test servers only")
     args = parser.parse_args(argv)
     if args.timeout <= 0:
@@ -84,8 +86,8 @@ def main(argv=None):
         parser.error(str(error))
     text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.output:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(text)
+        REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        REPORT_PATH.write_text(text)
     print(text, end="")
     return 0 if report["ok"] else 1
 
