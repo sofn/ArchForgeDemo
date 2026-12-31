@@ -55,6 +55,7 @@ expect "changing a shared admin password is refused" 403 "$(status -X POST "$adm
 for path in setup confirm disable recovery-codes; do
   expect "changing shared TOTP settings ($path) is refused" 403 "$(status -X POST "$admin/api/admin/user/totp/$path")"
 done
+expect "administrator TOTP recovery is refused" 403 "$(status -X POST "$admin/api/admin/user/1/reset-totp")"
 for path in /api/admin/meta-table/other/data/create /api/admin/meta-table/demo_inventory/schema-preview \
   /api/admin/meta-table/designer/list /api/admin/meta-table/demo_inventory/import; do
   expect "metadata design or other table ($path) is refused" 403 "$(admin_write POST "$admin$path")"

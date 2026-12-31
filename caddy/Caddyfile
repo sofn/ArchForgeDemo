@@ -115,7 +115,7 @@
 	# the upstream, along with uploads, independently of the permissions supplied by the product.
 	@closed {
 		method POST PUT PATCH DELETE
-		path /api/admin/file/upload /api/admin/cms/file/upload /api/admin/user/change-password /api/admin/user/totp/*
+		path /api/admin/file/upload /api/admin/cms/file/upload /api/admin/user/change-password /api/admin/user/totp/* /api/admin/user/*/reset-totp
 	}
 	handle @closed {
 		import refuse
