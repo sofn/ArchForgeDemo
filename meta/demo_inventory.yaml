@@ -1,0 +1,43 @@
+tableCode: demo_inventory
+tableName: 演示库存
+description: Git 定义与 Flyway 迁移共同管理的运行期元表格，每日重置。
+tablePrefix: meta_
+status: 1
+schemaVersion: 1
+columns:
+  - columnCode: sku
+    columnName: 商品编号
+    dataType: STRING
+    length: 40
+    nullable: false
+    unique: true
+    required: true
+    searchable: true
+    listVisible: true
+    searchType: EXACT
+    sort: 1
+  - columnCode: name
+    columnName: 商品名称
+    dataType: STRING
+    length: 80
+    nullable: false
+    required: true
+    searchable: true
+    listVisible: true
+    searchType: LIKE
+    sort: 2
+  - columnCode: quantity
+    columnName: 数量
+    dataType: INTEGER
+    nullable: false
+    required: true
+    searchable: true
+    listVisible: true
+    searchType: RANGE
+    sort: 3
+  - columnCode: description
+    columnName: 说明
+    dataType: TEXT
+    nullable: true
+    listVisible: true
+    sort: 4

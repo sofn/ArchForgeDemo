@@ -25,14 +25,15 @@ ArchForgeWeb; nothing here changes it.
 
 | Account | Password | In the admin console | On the C-end site |
 |---|---|---|---|
-| `demo` | `DEMO_PASSWORD` (default `demo123`) | reads system management; creates, edits, deletes, reviews and publishes tasks and articles | submits articles, edits and deletes their own |
+| `demo` | `DEMO_PASSWORD` (default `demo123`) | reads system management; creates, edits, deletes, reviews and publishes tasks and articles; full CRUD on the `demo_inventory` runtime table only | submits articles, edits and deletes their own |
 | `demo.lead`, `demo.dev`, `demo.market` | the same | tasks and the dashboard only; they see 6, 4 and 4 tasks (data scope) | the same as `demo` |
 | `admin` | `ADMIN_PASSWORD` in `.env`, not public | everything | — |
 
 Closed on purpose: registration, password changes, TOTP binding/disable/recovery-code changes, profile updates,
 password recovery and uploads (refused by caddy with
 "演示环境不开放这个操作"); the log, online-user and monitoring pages (they show other visitors' addresses); the
-chat page (no model key); the meta-table pages (their list endpoint does not exist under the `prod` profile).
+chat page (no model key); meta-table designer, schema, import/export and every runtime table other than
+`demo_inventory` (refused by caddy with 403, and never granted in `seed/`).
 
 The linked ArchForgeAdmin permission-control PR makes system-management write controls follow the account's
 permissions after it is merged and the demo image is rebuilt. Until then, the backend rejects unauthorized
@@ -44,17 +45,23 @@ writes. The gateway closes shared-account password and TOTP settings independent
   repositories, builds the all-in-one image, starts this demo from it on the runner with the command the host
   uses, checks what the entry lets a visitor do, and only then pushes `ghcr.io/<owner>/archforge-demo:latest`.
 - **On a pull request**, `Demo PR` builds and checks the same stack with read-only repository permissions.
-  It does not publish an image. Product repositories use their current `main`; linked product changes must be
-  merged before their behavior is visible in the daily demo.
+  It does not publish an image. Product sources are pinned to exact reviewed commits in `.github/product-refs.json`;
+  the daily main build uses the product repositories' `main`.
 - **Every day at `REBUILD_AT` (default 04:00)** the host runs `bin/demo rebuild`:
   1. pull the image (if that fails, keep the one already here);
   2. switch the maintenance page on;
   3. remove the application, drop the database, empty Redis;
   4. start the application: it migrates the empty database and loads the product's demo data;
-  5. load `seed/*.sql`: the `demo` account and its role, the passwords, a notice and a welcome article;
-  6. check the result through caddy, the way a visitor reaches it;
-  7. all checks pass: remember this image as the last good one and switch the maintenance page off.
-     A check fails: do steps 3–6 again with the last good image. That fails too: stay on the maintenance page.
+  5. stop only `app`, run the one-shot `meta-migrate` Flyway container (`flyway_schema_history_demo_inventory`,
+     baseline `0`, `migrations/V1__demo_inventory.sql`) to create `meta_demo_inventory`, then run the product
+     `server-admin` jar once with `arch-forge.meta.sync.mode=import`, `table=demo_inventory`, `apply=true`,
+     `arch-forge.scheduler.enabled=false` and `arch-forge.meta.source=db` (`/app/meta` mounted read-only) to
+     register the git-managed definition in `db` — import never runs DDL — and start `app` again;
+  6. load `seed/*.sql`: the `demo` account and its role, passwords, lifecycle exemption, a notice, a welcome
+     article, and the inventory menu, four CRUD permissions and starter row;
+  7. run `ci/check-meta.py` and check the result through caddy, the way a visitor reaches it;
+  8. all checks pass: remember this image as the last good one and switch the maintenance page off.
+     A check fails: do steps 3–7 again with the last good image. That fails too: stay on the maintenance page.
 
 A reset and an update are the same operation, so there is one command for both.
 
@@ -140,6 +147,15 @@ On a host with less than 4 GB of free memory, also lower the JVM heaps in `.env`
 
 ## Operate
 
+After the monitoring PR is merged, `Demo Site Monitor` probes both HTTPS applications and the seeded article
+API every 15 minutes. Invalid TLS, timeouts, maintenance responses and invalid API data fail the run. It creates
+one outage issue, updates it while the fault persists, and closes only its own bot-created reports on recovery.
+The probe JSON remains attached even when a run fails.
+
+Run `python3 ci/check-site.py` for a read-only probe. Local validation uses
+`python3 -m unittest discover -s ci -p test_check_site.py` and `node --test ci/test_monitor_issue.mjs`;
+the issue tests use a mocked GitHub client and create no real issues.
+
 | I want to | Do |
 |---|---|
 | see what is running | `bin/demo status` |
@@ -167,14 +183,31 @@ site is left on the maintenance page.
 
 ## Files
 
+The inventory page uses the git-managed definition `meta/demo_inventory.yaml`. Rebuild first starts the product
+to migrate its core schema, then runs the private Flyway tool profile with its own inventory history table and
+imports the definition using the product admin jar (scheduler disabled). It restarts the app and seeds one row,
+the inventory menu and four table CRUD permissions (`list`, `add`, `edit`, `remove`). Only inventory CRUD is
+open at the gateway; designer, schema, import/export and other tables remain closed. `ci/check-meta.py` checks
+real catalog/CRUD and denial through the gateway, removes its own test row, and never prints login credentials.
+No schema auto-update is used. Because V31 sets `password_change_required = TRUE` for the initial admin hash and
+`DEFAULT TRUE` for new accounts while the gateway forbids password changes, `seed/10-visitor-role-and-account.sql`
+inserts the `demo` row with `password_change_required = FALSE` and `seed/20-passwords.sql` clears the flag for all
+five accounts right where it assigns their fresh non-initial passwords (after Flyway, before checks) — the
+exemption lives solely in demo seed SQL, never as username logic in Java. PR validation builds the exact
+reviewed commits in `.github/product-refs.json`; the daily main rebuild still uses the product repositories' main branches.
+
 ```
-compose.yml                        the four containers
+compose.yml                        four runtime containers plus the private meta-migrate Flyway profile
 caddy/Caddyfile                    the two sites, what is refused, the maintenance page
-seed/                              SQL loaded after every rebuild: the visitor role and account, passwords, welcome texts
+migrations/V1__demo_inventory.sql  code-managed physical DDL for meta_demo_inventory (private Flyway history)
+meta/demo_inventory.yaml           git-managed metadata definition imported by the admin jar CLI
+seed/                              SQL loaded after every rebuild: visitor role/account, passwords + lifecycle exemption, inventory grants, welcome texts
 bin/demo                           init · rebuild · status
 ci/open-endpoints.py               the review gate the workflow runs before it builds
 ci/reviewed-open-endpoints.txt     what that gate accepts, and why
 ci/check-entry.sh                  what a visitor may and may not do at the entry, asked of a running stack
+ci/check-meta.py                   real demo_inventory CRUD, denial and public/admin lifecycle-exemption checks
+.github/product-refs.json          exact reviewed backend/Admin/Web commits for PR builds
 .github/workflows/build-image.yml  the daily image
 state/                             created on the host, not in git: logs, the maintenance flag, the last result
 ```

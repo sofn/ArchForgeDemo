@@ -18,6 +18,20 @@ import sys
 
 MAPPING = re.compile(r'@(Post|Put|Delete|Patch)Mapping(?:\(\s*(?:value\s*=\s*)?"([^"]*)")?')
 GUARD = re.compile(r'@SaCheck(Permission|Role)\b')
+META_GUARD = re.compile(r'@MetaTablePermission\b')
+ADMIN_LOGIN = re.compile(r'@SaCheckLogin\(type\s*=\s*StpAdminUtil.TYPE\)')
+
+
+def audited_meta_guard(path, head, member):
+    """Only the reviewed runtime controller uses this dynamic table authorizer.
+
+    The backend's exhaustive handler gate proves each action is authorized; the
+    Demo gateway additionally limits these endpoints to demo_inventory CRUD.
+    An annotation on another controller or without Admin login is not a guard.
+    """
+    return (path.as_posix().endswith('/controller/metatable/MetaTableController.java')
+            and ADMIN_LOGIN.search(head) is not None
+            and META_GUARD.search(member) is not None)
 
 
 def open_writes(root):
@@ -37,7 +51,7 @@ def open_writes(root):
         # one class member per chunk: its comment, its annotations (which may span lines) and its first lines
         for member in re.split(r'\n[ \t]*\n', source):
             mapping = MAPPING.search(member)
-            if mapping and not GUARD.search(member):
+            if mapping and not GUARD.search(member) and not audited_meta_guard(path, head, member):
                 found.add(f'{mapping.group(1).upper()} {base}{mapping.group(2) or ""}')
     return found
 

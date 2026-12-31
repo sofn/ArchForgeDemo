@@ -115,9 +115,44 @@
 	# the upstream, along with uploads, independently of the permissions supplied by the product.
 	@closed {
 		method POST PUT PATCH DELETE
-		path /api/admin/file/upload /api/admin/cms/file/upload /api/admin/user/change-password /api/admin/user/totp/*
+		path /api/admin/file/upload /api/admin/cms/file/upload /api/admin/user/change-password /api/admin/user/totp/* /api/admin/user/*/reset-totp
 	}
 	handle @closed {
+		import refuse
+	}
+
+	# This demo exposes one runtime table. Design/schema operations and every other table stay closed.
+	# Separate matchers keep exact catalog paths independent from the row regular expression.
+	@meta_catalog {
+		method POST
+		path /api/admin/meta-table /api/admin/meta-table/demo_inventory/data /api/admin/meta-table/demo_inventory/data/create
+	}
+	handle @meta_catalog {
+		import admin_upstream
+	}
+	@meta_definition {
+		method GET HEAD
+		path /api/admin/meta-table/demo_inventory
+	}
+	handle @meta_definition {
+		import admin_upstream
+	}
+	@meta_update {
+		method PUT
+		path_regexp meta_update ^/api/admin/meta-table/demo_inventory/data/[0-9]+$
+	}
+	handle @meta_update {
+		import admin_upstream
+	}
+	@meta_delete {
+		method POST
+		path_regexp meta_delete ^/api/admin/meta-table/demo_inventory/data/[0-9]+/delete$
+	}
+	handle @meta_delete {
+		import admin_upstream
+	}
+	@closed_meta path /api/admin/meta-table/*
+	handle @closed_meta {
 		import refuse
 	}
 

@@ -62,6 +62,8 @@ services:
       JAVA_WEB_OPTS: ${JAVA_WEB_OPTS:--Xmx512m -DLOG_PATH=/app/logs/server-web}
       # there is no trace collector here; without this the backends log a failed export every few seconds
       SAMPLING_PROBABILITY: "0"
+      # This shared-account demo does not offer MFA setup. The gateway also blocks all security mutations.
+      ADMIN_TOTP_ENABLED: "false"
       REDIS_HOST: redis
       DB_MASTER_URL: jdbc:postgresql://postgres:5432/archforge
       DB_USERNAME: archforge
@@ -76,10 +78,29 @@ services:
     volumes:
       # the two backends write server-admin/ and server-web/ log directories here
       - ./state/logs:/app/logs
+      - ./meta:/app/meta:ro
     networks:
       - internal
     logging: *logging
     restart: unless-stopped
+
+  meta-migrate:
+    image: redgate/flyway:11-alpine
+    profiles: [tools]
+    environment:
+      FLYWAY_URL: jdbc:postgresql://postgres:5432/archforge
+      FLYWAY_USER: archforge
+      FLYWAY_PASSWORD: ${DB_PASSWORD:?Run bin/demo init}
+      FLYWAY_TABLE: flyway_schema_history_demo_inventory
+      FLYWAY_BASELINE_ON_MIGRATE: "true"
+      FLYWAY_BASELINE_VERSION: "0"
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+    command: migrate
+    volumes:
+      - ./migrations:/flyway/sql:ro
+    networks:
+      - internal
+    logging: *logging
 
   postgres:
     image: postgres:17-alpine

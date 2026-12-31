@@ -2,7 +2,7 @@ name: Demo PR
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "feature/roadmap-*"]
 
 permissions:
   contents: read
@@ -21,26 +21,46 @@ jobs:
         with:
           path: ArchForgeDemo
           persist-credentials: false
+      - name: Select exact reviewed product sources
+        id: product
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          refs = json.loads(Path('ArchForgeDemo/.github/product-refs.json').read_text())
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              for repository in ('backend', 'admin', 'web'):
+                  ref = refs[repository]
+                  if not re.fullmatch('[0-9a-f]{40}', ref):
+                      raise SystemExit(f'{repository} must name an exact reviewed commit')
+                  output.write(f'{repository}={ref}\n')
+          PY
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/ArchForge
           path: ArchForge
-          ref: main
+          ref: ${{ steps.product.outputs.backend }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/ArchForgeAdmin
           path: ArchForgeAdmin
-          ref: main
+          ref: ${{ steps.product.outputs.admin }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/ArchForgeWeb
           path: ArchForgeWeb
-          ref: main
+          ref: ${{ steps.product.outputs.web }}
           persist-credentials: false
       - name: Check reviewed public writes
         run: python3 ArchForgeDemo/ci/open-endpoints.py ArchForge ArchForgeDemo/ci/reviewed-open-endpoints.txt
+      - name: Check monitor failures, recovery and issue ownership
+        working-directory: ArchForgeDemo
+        run: |
+          python3 -m unittest discover -s ci -p test_check_site.py
+          python3 -m unittest discover -s ci -p test_open_endpoints.py
+          node --test ci/test_monitor_issue.mjs
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: zulu
